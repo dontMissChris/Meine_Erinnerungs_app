@@ -16,9 +16,6 @@ namespace Meine_Erinnerungs_app
                 PropertyChanged(this, new PropertyChangedEventArgs(name));
         }
 
-        // ---- Felder, die persistiert werden ----
-        // (Brushes werden NICHT direkt gespeichert - die werden aus Zeitpunkt neu berechnet)
-
         private string grund = "";
         public string Grund
         {
@@ -46,7 +43,12 @@ namespace Meine_Erinnerungs_app
         public bool AlarmTriggered { get; set; }
         public bool FiveMinutesWarning { get; set; }
 
-        // ---- Laufzeit-/Anzeige-Felder (NICHT persistiert) ----
+        private bool istBestaetigt;
+        public bool IstBestaetigt
+        {
+            get { return istBestaetigt; }
+            set { istBestaetigt = value; OnPropertyChanged(); }
+        }
 
         private Brush background = Brushes.Transparent;
         [JsonIgnore]
@@ -110,6 +112,14 @@ namespace Meine_Erinnerungs_app
         {
             get { return itemScale; }
             set { itemScale = value; OnPropertyChanged(); }
+        }
+
+        private bool isHighlightFlash;
+        [JsonIgnore]
+        public bool IsHighlightFlash
+        {
+            get { return isHighlightFlash; }
+            set { isHighlightFlash = value; OnPropertyChanged(); }
         }
     }
 }

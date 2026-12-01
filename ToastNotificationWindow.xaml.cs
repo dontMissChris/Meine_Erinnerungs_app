@@ -12,13 +12,15 @@ namespace Meine_Erinnerungs_app
     {
         private DispatcherTimer autoCloseTimer;
         private bool isClosing = false;
-        private bool isPersistent; // True = dauerhaft (für abgelaufene Termine)
+        private bool isPersistent;
+        private readonly Termin termin;
 
-        public ToastNotificationWindow(string message, bool isPersistent = false)
+        public ToastNotificationWindow(string message, bool isPersistent = false, Termin termin = null)
         {
             InitializeComponent();
             MessageText.Text = message;
             this.isPersistent = isPersistent;
+            this.termin = termin;
 
             var workingArea = SystemParameters.WorkArea;
             Width = workingArea.Width;
@@ -91,20 +93,20 @@ namespace Meine_Erinnerungs_app
             {
                 var colorAnimation = new ColorAnimation
                 {
-                    From = Color.FromRgb(211, 47, 47), // #D32F2F
-                    To = Color.FromRgb(244, 67, 54),   // Helleres Rot
-                    Duration = TimeSpan.FromSeconds(0.5),
+                    From = Color.FromRgb(190, 18, 60),   // #BE123C
+                    To = Color.FromRgb(124, 45, 146),    // #7C2D92
+                    Duration = TimeSpan.FromSeconds(0.7),
                     AutoReverse = true,
                     RepeatBehavior = RepeatBehavior.Forever
                 };
 
-                MainBorder.Background = new SolidColorBrush(Color.FromRgb(211, 47, 47));
-                MainBorder.Background.BeginAnimation(SolidColorBrush.ColorProperty, colorAnimation);
+                var blinkBrush = new SolidColorBrush(Color.FromRgb(190, 18, 60));
+                MainBorder.Background = blinkBrush;
+                blinkBrush.BeginAnimation(SolidColorBrush.ColorProperty, colorAnimation);
             }
             catch { }
         }
 
-        // NEU: Leuchtender Rand um das gesamte Toast-Fenster (Desktop-Glow)
         private void StartGlowAnimation()
         {
             try
@@ -126,7 +128,6 @@ namespace Meine_Erinnerungs_app
             catch { }
         }
 
-        // NEU: Warnton beim Erscheinen
         private void PlayAlarmSound()
         {
             try
@@ -136,14 +137,41 @@ namespace Meine_Erinnerungs_app
             catch { }
         }
 
+        private void GoToButton_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                if (MainWindow.Current != null)
+                {
+                    MainWindow.Current.ZuTerminSpringen(termin);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"GoTo-Fehler: {ex.Message}");
+            }
+
+            CloseWithAnimation();
+        }
+
+        private void GoToButton_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+        {
+            GoToButton.Background = new SolidColorBrush(Color.FromRgb(100, 181, 246));
+        }
+
+        private void GoToButton_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+        {
+            GoToButton.Background = new SolidColorBrush(Color.FromRgb(66, 165, 245));
+        }
+
         private void CloseButton_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
         {
-            CloseButton.Background = new SolidColorBrush(Color.FromRgb(255, 241, 118)); // #FFF176
+            CloseButton.Background = new SolidColorBrush(Color.FromRgb(255, 241, 118));
         }
 
         private void CloseButton_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
         {
-            CloseButton.Background = new SolidColorBrush(Color.FromRgb(255, 235, 59)); // #FFEB3B
+            CloseButton.Background = new SolidColorBrush(Color.FromRgb(255, 235, 59));
         }
 
         private void CloseButton_Click(object sender, RoutedEventArgs e)

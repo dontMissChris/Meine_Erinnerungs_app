@@ -14,11 +14,20 @@ namespace Meine_Erinnerungs_app
 {
     public partial class MainWindow : Window
     {
+        public static MainWindow Current { get; private set; }
+
         private int stunden = 0;
         private int minuten = 0;
         private int sekunden = 0;
         private DispatcherTimer zeitgeber;
         private HashSet<Termin> blinkendeTermine = new HashSet<Termin>();
+
+        private Termin terminInBearbeitung = null;
+
+        // NEU: robuste Doppelklick-Erkennung ohne Timer-Falle
+        private DateTime letzterKlickZeitpunkt = DateTime.MinValue;
+        private Termin letzterKlickTermin = null;
+        private const int DoppelklickSchwelleMs = 400;
 
         private readonly string speicherPfad = System.IO.Path.Combine(
             AppDomain.CurrentDomain.BaseDirectory, "termine.json");
@@ -28,6 +37,8 @@ namespace Meine_Erinnerungs_app
         public MainWindow()
         {
             InitializeComponent();
+            Current = this;
+
             Termine = new ObservableCollection<Termin>();
             ErgebnisListBox.ItemsSource = Termine;
 
@@ -157,46 +168,130 @@ namespace Meine_Erinnerungs_app
             }
 
             TimeSpan differenz = zeitpunkt - DateTime.Now;
-            Brush hintergrund = new SolidColorBrush(Color.FromArgb(200, 40, 40, 40));
-            Brush rand;
 
-            if (differenz <= TimeSpan.FromMinutes(1))
+            if (terminInBearbeitung != null)
             {
-                rand = new SolidColorBrush(Color.FromArgb(255, 255, 0, 0));
-            }
-            else if (differenz <= TimeSpan.FromMinutes(2))
-            {
-                rand = new SolidColorBrush(Color.FromArgb(255, 255, 80, 0));
-            }
-            else if (differenz <= TimeSpan.FromMinutes(3))
-            {
-                rand = new SolidColorBrush(Color.FromArgb(255, 255, 150, 0));
-            }
-            else if (differenz <= TimeSpan.FromMinutes(5))
-            {
-                rand = new SolidColorBrush(Color.FromArgb(255, 255, 200, 0));
+                terminInBearbeitung.Grund = GrundTextBox.Text.Trim();
+                terminInBearbeitung.Datum = DatumTextBox.SelectedDate.Value.ToShortDateString();
+                terminInBearbeitung.Uhrzeit = $"{stunden:D2}:{minuten:D2}:{sekunden:D2}";
+                terminInBearbeitung.Zeitpunkt = zeitpunkt;
+                terminInBearbeitung.CreatedAt = DateTime.Now;
+                terminInBearbeitung.AlarmTriggered = false;
+                terminInBearbeitung.FiveMinutesWarning = false;
+                terminInBearbeitung.IstBestaetigt = false;
+
+                BearbeitungBeenden();
+                TermineSpeichern();
+                TerminePruefen();
             }
             else
             {
-                rand = new SolidColorBrush(Color.FromArgb(180, 120, 120, 120));
+                Brush hintergrund = new SolidColorBrush(Color.FromArgb(200, 40, 40, 40));
+                Brush rand;
+
+                if (differenz <= TimeSpan.FromMinutes(1))
+                    rand = new SolidColorBrush(Color.FromArgb(255, 255, 0, 0));
+                else if (differenz <= TimeSpan.FromMinutes(2))
+                    rand = new SolidColorBrush(Color.FromArgb(255, 255, 80, 0));
+                else if (differenz <= TimeSpan.FromMinutes(3))
+                    rand = new SolidColorBrush(Color.FromArgb(255, 255, 150, 0));
+                else if (differenz <= TimeSpan.FromMinutes(5))
+                    rand = new SolidColorBrush(Color.FromArgb(255, 255, 200, 0));
+                else
+                    rand = new SolidColorBrush(Color.FromArgb(180, 120, 120, 120));
+
+                var termin = new Termin
+                {
+                    Grund = GrundTextBox.Text.Trim(),
+                    Datum = DatumTextBox.SelectedDate.Value.ToShortDateString(),
+                    Uhrzeit = $"{stunden:D2}:{minuten:D2}:{sekunden:D2}",
+                    Zeitpunkt = zeitpunkt,
+                    CreatedAt = DateTime.Now,
+                    Background = hintergrund,
+                    BorderBrush = rand,
+                    ProgressBarColor = new SolidColorBrush(Colors.LimeGreen),
+                    ItemScale = 1.0
+                };
+
+                Termine.Add(termin);
+                TermineSpeichern();
+                TerminePruefen();
             }
 
-            var termin = new Termin
-            {
-                Grund = GrundTextBox.Text.Trim(),
-                Datum = DatumTextBox.SelectedDate.Value.ToShortDateString(),
-                Uhrzeit = $"{stunden:D2}:{minuten:D2}:{sekunden:D2}",
-                Zeitpunkt = zeitpunkt,
-                CreatedAt = DateTime.Now,
-                Background = hintergrund,
-                BorderBrush = rand,
-                ProgressBarColor = new SolidColorBrush(Colors.LimeGreen),
-                ItemScale = 1.0
-            };
+            GrundTextBox.Text = "";
+            DatumTextBox.SelectedDate = null;
+            stunden = 0;
+            minuten = 0;
+            sekunden = 0;
+            AnzeigeAktualisieren();
+        }
 
-            Termine.Add(termin);
-            TermineSpeichern();
-            TerminePruefen();
+        // NEU: Robuste Klick-Erkennung direkt am Border (MouseLeftButtonDown statt Up),
+        // vergleicht Zeitstempel selbst statt sich auf e.ClickCount/EventSetter zu verlassen.
+        private void TerminEintrag_MouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (!(sender is FrameworkElement element) || !(element.DataContext is Termin termin))
+                return;
+            if (e.ChangedButton != System.Windows.Input.MouseButton.Left)
+                return;
+
+            DateTime jetzt = DateTime.Now;
+            bool istDoppelklick =
+                termin == letzterKlickTermin &&
+                (jetzt - letzterKlickZeitpunkt).TotalMilliseconds <= DoppelklickSchwelleMs;
+
+            if (istDoppelklick)
+            {
+                letzterKlickTermin = null;
+                letzterKlickZeitpunkt = DateTime.MinValue;
+
+                TerminZumBearbeitenLaden(termin);
+                e.Handled = true;
+                return;
+            }
+
+            letzterKlickTermin = termin;
+            letzterKlickZeitpunkt = jetzt;
+
+            // Bestätigen erfolgt sofort bei Einzelklick. Da der Doppelklick durch den Zeitstempel-
+            // Vergleich separat erkannt wird, gibt es hier keine Verzögerung und keinen Konflikt.
+            if (termin.AlarmTriggered && !termin.IstBestaetigt)
+            {
+                termin.IstBestaetigt = true;
+                TermineSpeichern();
+                TerminePruefen();
+            }
+        }
+
+        private void TerminZumBearbeitenLaden(Termin termin)
+        {
+            terminInBearbeitung = termin;
+
+            GrundTextBox.Text = termin.Grund;
+            if (DateTime.TryParse(termin.Datum, out DateTime datum))
+                DatumTextBox.SelectedDate = datum;
+
+            stunden = termin.Zeitpunkt.Hour;
+            minuten = termin.Zeitpunkt.Minute;
+            sekunden = termin.Zeitpunkt.Second;
+            AnzeigeAktualisieren();
+
+            FormTitelText.Text = "Termin bearbeiten";
+            AddButton.Content = "AKTUALISIEREN";
+            AbbrechenButton.Visibility = Visibility.Visible;
+        }
+
+        private void AbbrechenKnopf_Klick(object sender, RoutedEventArgs e)
+        {
+            BearbeitungBeenden();
+        }
+
+        private void BearbeitungBeenden()
+        {
+            terminInBearbeitung = null;
+            FormTitelText.Text = "Neuer Termin";
+            AddButton.Content = "TERMIN HINZUFUEGEN";
+            AbbrechenButton.Visibility = Visibility.Collapsed;
             GrundTextBox.Text = "";
             DatumTextBox.SelectedDate = null;
             stunden = 0;
@@ -209,6 +304,9 @@ namespace Meine_Erinnerungs_app
         {
             if (ErgebnisListBox.SelectedItem is Termin ausgewaehlt)
             {
+                if (ausgewaehlt == terminInBearbeitung)
+                    BearbeitungBeenden();
+
                 var listenEintrag = ErgebnisListBox.ItemContainerGenerator.ContainerFromItem(ausgewaehlt) as ListBoxItem;
                 if (listenEintrag != null)
                 {
@@ -282,6 +380,40 @@ namespace Meine_Erinnerungs_app
             zeitgeber.Start();
         }
 
+        public void ZuTerminSpringen(Termin termin)
+        {
+            try
+            {
+                if (WindowState == WindowState.Minimized)
+                    WindowState = WindowState.Normal;
+
+                Show();
+                Activate();
+                Topmost = true;
+                Topmost = false;
+                Focus();
+
+                if (termin != null && Termine.Contains(termin))
+                {
+                    ErgebnisListBox.SelectedItem = termin;
+                    ErgebnisListBox.ScrollIntoView(termin);
+
+                    termin.IsHighlightFlash = true;
+                    var flashTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+                    flashTimer.Tick += (s, e) =>
+                    {
+                        termin.IsHighlightFlash = false;
+                        flashTimer.Stop();
+                    };
+                    flashTimer.Start();
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"ZuTerminSpringen-Fehler: {ex.Message}");
+            }
+        }
+
         private void TerminePruefen()
         {
             foreach (var termin in Termine)
@@ -303,35 +435,21 @@ namespace Meine_Erinnerungs_app
                 if (differenz.TotalSeconds > 0)
                 {
                     if (differenz.TotalDays >= 1)
-                    {
                         termin.CountdownText = $"In {(int)differenz.TotalDays} Tag(en) {differenz.Hours}h {differenz.Minutes}m";
-                    }
                     else if (differenz.TotalHours >= 1)
-                    {
                         termin.CountdownText = $"In {differenz.Hours}h {differenz.Minutes}m {differenz.Seconds}s";
-                    }
                     else if (differenz.TotalMinutes >= 1)
-                    {
                         termin.CountdownText = $"In {differenz.Minutes}m {differenz.Seconds}s";
-                    }
                     else
-                    {
                         termin.CountdownText = $"In {differenz.Seconds}s - GLEICH!";
-                    }
                 }
                 else
                 {
-                    termin.CountdownText = "ABGELAUFEN!";
+                    termin.CountdownText = termin.IstBestaetigt ? "Erledigt" : "ABGELAUFEN - NICHT BESTAETIGT!";
                 }
 
                 if (differenz <= TimeSpan.Zero)
                 {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(120, 80, 80, 80));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(180, 100, 100, 100));
-                    termin.ProgressBarColor = new SolidColorBrush(Colors.DarkGray);
-                    termin.ShouldBlink = false;
-                    termin.ShouldPulseText = false;
-                    termin.ItemScale = 0.75;
                     if (!termin.AlarmTriggered)
                     {
                         termin.AlarmTriggered = true;
@@ -340,7 +458,10 @@ namespace Meine_Erinnerungs_app
                         {
                             try
                             {
-                                var toast = new ToastNotificationWindow($"? {termin.Grund}\n\n{termin.Datum} um {termin.Uhrzeit}", isPersistent: true);
+                                var toast = new ToastNotificationWindow(
+                                    $"{termin.Grund}\n\n{termin.Datum} um {termin.Uhrzeit}",
+                                    isPersistent: true,
+                                    termin: termin);
                                 toast.Show();
                             }
                             catch (Exception ex)
@@ -349,39 +470,58 @@ namespace Meine_Erinnerungs_app
                             }
                         }), DispatcherPriority.Background);
                     }
+
+                    if (!termin.IstBestaetigt)
+                    {
+                        termin.Background = new SolidColorBrush(Color.FromArgb(230, 120, 15, 45));
+                        termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 64, 129));
+                        termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 64, 129));
+                        termin.ShouldBlink = true;
+                        termin.ShouldPulseText = true;
+                        termin.ItemScale = 1.4;
+                    }
+                    else
+                    {
+                        termin.Background = new SolidColorBrush(Color.FromArgb(140, 55, 61, 76));
+                        termin.BorderBrush = new SolidColorBrush(Color.FromArgb(180, 90, 98, 117));
+                        termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 120, 128, 145));
+                        termin.ShouldBlink = false;
+                        termin.ShouldPulseText = false;
+                        termin.ItemScale = 0.75;
+                    }
                 }
                 else if (differenz <= TimeSpan.FromMinutes(1))
                 {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(200, 40, 40, 40));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 0, 0));
-                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 0, 0));
+                    termin.Background = new SolidColorBrush(Color.FromArgb(220, 60, 30, 80));
+                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 236, 64, 122));
+                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 236, 64, 122));
+                    termin.ShouldBlink = true;
+                    termin.ShouldPulseText = true;
+                    termin.ItemScale = 1.9;
+                }
+                else if (differenz <= TimeSpan.FromMinutes(2))
+                {
+                    termin.Background = new SolidColorBrush(Color.FromArgb(220, 60, 35, 70));
+                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 112, 67));
+                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 112, 67));
+                    termin.ShouldBlink = true;
+                    termin.ShouldPulseText = true;
+                    termin.ItemScale = 1.7;
+                }
+                else if (differenz <= TimeSpan.FromMinutes(3))
+                {
+                    termin.Background = new SolidColorBrush(Color.FromArgb(220, 55, 45, 65));
+                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 179, 0));
+                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 179, 0));
                     termin.ShouldBlink = true;
                     termin.ShouldPulseText = true;
                     termin.ItemScale = 1.5;
                 }
-                else if (differenz <= TimeSpan.FromMinutes(2))
-                {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(200, 40, 40, 40));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 80, 0));
-                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 80, 0));
-                    termin.ShouldBlink = true;
-                    termin.ShouldPulseText = true;
-                    termin.ItemScale = 1.4;
-                }
-                else if (differenz <= TimeSpan.FromMinutes(3))
-                {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(200, 40, 40, 40));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 150, 0));
-                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 150, 0));
-                    termin.ShouldBlink = true;
-                    termin.ShouldPulseText = true;
-                    termin.ItemScale = 1.3;
-                }
                 else if (differenz <= TimeSpan.FromMinutes(5))
                 {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(200, 40, 40, 40));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 200, 0));
-                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 200, 0));
+                    termin.Background = new SolidColorBrush(Color.FromArgb(220, 45, 50, 60));
+                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 213, 79));
+                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 213, 79));
                     termin.ShouldBlink = true;
                     termin.ShouldPulseText = true;
                     termin.ItemScale = 1.25;
@@ -392,7 +532,10 @@ namespace Meine_Erinnerungs_app
                         {
                             Dispatcher.Invoke(() =>
                             {
-                                var toast = new ToastNotificationWindow($"? 5 MINUTEN!\n\n{termin.Grund}\n\nUm {termin.Uhrzeit}", isPersistent: false);
+                                var toast = new ToastNotificationWindow(
+                                    $"5 MINUTEN!\n\n{termin.Grund}\n\nUm {termin.Uhrzeit}",
+                                    isPersistent: false,
+                                    termin: termin);
                                 toast.Show();
                             });
                             termin.FiveMinutesWarning = true;
@@ -406,9 +549,9 @@ namespace Meine_Erinnerungs_app
                 }
                 else
                 {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(200, 40, 40, 40));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(180, 120, 120, 120));
-                    termin.ProgressBarColor = new SolidColorBrush(Colors.LimeGreen);
+                    termin.Background = new SolidColorBrush(Color.FromArgb(210, 38, 43, 58));
+                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(200, 100, 210, 180));
+                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 100, 210, 180));
                     termin.ShouldBlink = false;
                     termin.ShouldPulseText = false;
                     termin.ItemScale = 1.0;
@@ -416,9 +559,10 @@ namespace Meine_Erinnerungs_app
             }
 
             var sortierteTermine = Termine
-                .OrderBy(t => t.Zeitpunkt <= DateTime.Now)
+                .OrderBy(t => (t.Zeitpunkt <= DateTime.Now && !t.IstBestaetigt) ? 0 : (t.Zeitpunkt > DateTime.Now ? 1 : 2))
                 .ThenBy(t => t.Zeitpunkt)
                 .ToList();
+
             for (int i = 0; i < sortierteTermine.Count; i++)
             {
                 int aktuellIndex = Termine.IndexOf(sortierteTermine[i]);
@@ -426,6 +570,21 @@ namespace Meine_Erinnerungs_app
                 {
                     Termine.Move(aktuellIndex, i);
                 }
+            }
+        }
+
+        private void TerminEintrag_MouseUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            // Ich will eine Aktion beim Loslassen der Maustaste, aber nur, wenn es kein Doppelklick war.
+            if (e.ChangedButton == System.Windows.Input.MouseButton.Left)
+            {
+                // Wenn es ein Doppelklick war, wird die Aktion hier nicht ausgeführt.
+                if (terminInBearbeitung != null && terminInBearbeitung == letzterKlickTermin)
+                {
+                    // Doppelklick wurde bereits behandelt, also nichts tun.
+                    return;
+                }
+                // Einzelklick-Aktion hier ausführen, falls benötigt.
             }
         }
     }
