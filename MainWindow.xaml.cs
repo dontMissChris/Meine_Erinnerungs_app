@@ -1,38 +1,62 @@
 using System;
-using System.Collections.ObjectModel;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
-using System.IO;
 using Newtonsoft.Json;
 
 namespace Meine_Erinnerungs_app
 {
     public partial class MainWindow : Window
     {
+        // Damit das Toast-Fenster das Hauptfenster erreichen kann
         public static MainWindow Current { get; private set; }
 
+        // Aktuell eingestellte Uhrzeit im Formular
         private int stunden = 0;
         private int minuten = 0;
         private int sekunden = 0;
+
         private DispatcherTimer zeitgeber;
-        private HashSet<Termin> blinkendeTermine = new HashSet<Termin>();
+        private Termin terminInBearbeitung = null;   // null = es wird gerade ein NEUER Termin angelegt
 
-        private Termin terminInBearbeitung = null;
-
-        // NEU: robuste Doppelklick-Erkennung ohne Timer-Falle
-        private DateTime letzterKlickZeitpunkt = DateTime.MinValue;
-        private Termin letzterKlickTermin = null;
-        private const int DoppelklickSchwelleMs = 400;
-
-        private readonly string speicherPfad = System.IO.Path.Combine(
-            AppDomain.CurrentDomain.BaseDirectory, "termine.json");
+        // Speicherort: im AppData-Ordner des Benutzers (dort darf die App immer schreiben)
+        private static readonly string speicherOrdner = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Meine_Erinnerungs_app");
+        private static readonly string speicherPfad = Path.Combine(speicherOrdner, "termine.json");
+        private static readonly string altPfad = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "termine.json");
 
         public ObservableCollection<Termin> Termine { get; set; }
+
+        // ---------- Farben (einmal angelegt und eingefroren = schnell) ----------
+        private static SolidColorBrush Pinsel(byte a, byte r, byte g, byte b)
+        {
+            var pinsel = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+            pinsel.Freeze();
+            return pinsel;
+        }
+
+        // Normaler Termin: neutrales Grau + türkise Akzentfarbe
+        private static readonly Brush NormalHintergrund = Pinsel(210, 37, 37, 37);
+        private static readonly Brush NormalRand = Pinsel(200, 100, 210, 180);
+
+        private static readonly Brush BaldHintergrund = Pinsel(220, 45, 50, 60);       // unter 5 Minuten
+        private static readonly Brush BaldRand = Pinsel(255, 255, 213, 79);
+
+        private static readonly Brush GleichHintergrund = Pinsel(220, 60, 35, 70);     // unter 1 Minute
+        private static readonly Brush GleichRand = Pinsel(255, 255, 112, 67);
+
+        private static readonly Brush AbgelaufenHintergrund = Pinsel(230, 120, 15, 45); // abgelaufen, nicht bestätigt
+        private static readonly Brush AbgelaufenRand = Pinsel(255, 255, 64, 129);
+
+        private static readonly Brush ErledigtHintergrund = Pinsel(140, 55, 61, 76);   // bestätigt
+        private static readonly Brush ErledigtRand = Pinsel(180, 90, 98, 117);
+        private static readonly Brush ErledigtBalken = Pinsel(255, 120, 128, 145);
 
         public MainWindow()
         {
@@ -48,11 +72,16 @@ namespace Meine_Erinnerungs_app
             TerminePruefen();
         }
 
+        // =====================================================================
+        //  Speichern und Laden
+        // =====================================================================
+
         private void TermineSpeichern()
         {
             try
             {
-                var json = JsonConvert.SerializeObject(Termine, Formatting.Indented);
+                Directory.CreateDirectory(speicherOrdner);
+                string json = JsonConvert.SerializeObject(Termine, Formatting.Indented);
                 File.WriteAllText(speicherPfad, json);
             }
             catch (Exception ex)
@@ -65,22 +94,22 @@ namespace Meine_Erinnerungs_app
         {
             try
             {
-                if (!File.Exists(speicherPfad))
+                // Einmalig: alte Datei neben der EXE übernehmen
+                string quelle = speicherPfad;
+                if (!File.Exists(quelle) && File.Exists(altPfad))
+                    quelle = altPfad;
+
+                if (!File.Exists(quelle))
                     return;
 
-                var json = File.ReadAllText(speicherPfad);
-                var geladeneTermine = JsonConvert.DeserializeObject<List<Termin>>(json);
-
-                if (geladeneTermine == null)
+                string json = File.ReadAllText(quelle);
+                var geladene = JsonConvert.DeserializeObject<List<Termin>>(json);
+                if (geladene == null)
                     return;
 
-                foreach (var termin in geladeneTermine)
-                {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(200, 40, 40, 40));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(180, 120, 120, 120));
-                    termin.ProgressBarColor = new SolidColorBrush(Colors.LimeGreen);
+                // Die Farben setzt gleich TerminePruefen(), hier ist nichts nötig.
+                foreach (var termin in geladene)
                     Termine.Add(termin);
-                }
             }
             catch (Exception ex)
             {
@@ -96,41 +125,16 @@ namespace Meine_Erinnerungs_app
             base.OnClosing(e);
         }
 
-        private void StundenHoch_Klick(object sender, RoutedEventArgs e)
-        {
-            stunden = (stunden + 1) % 24;
-            AnzeigeAktualisieren();
-        }
+        // =====================================================================
+        //  Uhrzeit-Eingabe (Plus/Minus-Knöpfe)
+        // =====================================================================
 
-        private void StundenRunter_Klick(object sender, RoutedEventArgs e)
-        {
-            stunden = (stunden - 1 + 24) % 24;
-            AnzeigeAktualisieren();
-        }
-
-        private void MinutenHoch_Klick(object sender, RoutedEventArgs e)
-        {
-            minuten = (minuten + 1) % 60;
-            AnzeigeAktualisieren();
-        }
-
-        private void MinutenRunter_Klick(object sender, RoutedEventArgs e)
-        {
-            minuten = (minuten - 1 + 60) % 60;
-            AnzeigeAktualisieren();
-        }
-
-        private void SekundenHoch_Klick(object sender, RoutedEventArgs e)
-        {
-            sekunden = (sekunden + 1) % 60;
-            AnzeigeAktualisieren();
-        }
-
-        private void SekundenRunter_Klick(object sender, RoutedEventArgs e)
-        {
-            sekunden = (sekunden - 1 + 60) % 60;
-            AnzeigeAktualisieren();
-        }
+        private void StundenHoch_Klick(object sender, RoutedEventArgs e) { stunden = (stunden + 1) % 24; AnzeigeAktualisieren(); }
+        private void StundenRunter_Klick(object sender, RoutedEventArgs e) { stunden = (stunden + 23) % 24; AnzeigeAktualisieren(); }
+        private void MinutenHoch_Klick(object sender, RoutedEventArgs e) { minuten = (minuten + 1) % 60; AnzeigeAktualisieren(); }
+        private void MinutenRunter_Klick(object sender, RoutedEventArgs e) { minuten = (minuten + 59) % 60; AnzeigeAktualisieren(); }
+        private void SekundenHoch_Klick(object sender, RoutedEventArgs e) { sekunden = (sekunden + 1) % 60; AnzeigeAktualisieren(); }
+        private void SekundenRunter_Klick(object sender, RoutedEventArgs e) { sekunden = (sekunden + 59) % 60; AnzeigeAktualisieren(); }
 
         private void AnzeigeAktualisieren()
         {
@@ -144,6 +148,18 @@ namespace Meine_Erinnerungs_app
             DatumTextBox.SelectedDate = DateTime.Today;
         }
 
+        // Liest die Textfelder aus. Ungültige Eingaben werden ignoriert (alter Wert bleibt).
+        private void ZeitAusFeldernLesen()
+        {
+            if (int.TryParse(StundenTextBox.Text, out int std) && std >= 0 && std < 24) stunden = std;
+            if (int.TryParse(MinutenTextBox.Text, out int min) && min >= 0 && min < 60) minuten = min;
+            if (int.TryParse(SekundenTextBox.Text, out int sek) && sek >= 0 && sek < 60) sekunden = sek;
+        }
+
+        // =====================================================================
+        //  Termin hinzufügen / aktualisieren / bearbeiten
+        // =====================================================================
+
         private void HinzufuegenKnopf_Klick(object sender, RoutedEventArgs e)
         {
             if (string.IsNullOrWhiteSpace(GrundTextBox.Text) || !DatumTextBox.SelectedDate.HasValue)
@@ -152,12 +168,7 @@ namespace Meine_Erinnerungs_app
                 return;
             }
 
-            if (int.TryParse(StundenTextBox.Text, out int std) && std >= 0 && std < 24)
-                stunden = std;
-            if (int.TryParse(MinutenTextBox.Text, out int min) && min >= 0 && min < 60)
-                minuten = min;
-            if (int.TryParse(SekundenTextBox.Text, out int sek) && sek >= 0 && sek < 60)
-                sekunden = sek;
+            ZeitAusFeldernLesen();
 
             DateTime zeitpunkt = DatumTextBox.SelectedDate.Value.Date.Add(new TimeSpan(stunden, minuten, sekunden));
 
@@ -167,94 +178,41 @@ namespace Meine_Erinnerungs_app
                 return;
             }
 
-            TimeSpan differenz = zeitpunkt - DateTime.Now;
+            // Beim Bearbeiten nehmen wir den bestehenden Termin, sonst legen wir einen neuen an.
+            Termin termin = terminInBearbeitung ?? new Termin();
 
-            if (terminInBearbeitung != null)
-            {
-                terminInBearbeitung.Grund = GrundTextBox.Text.Trim();
-                terminInBearbeitung.Datum = DatumTextBox.SelectedDate.Value.ToShortDateString();
-                terminInBearbeitung.Uhrzeit = $"{stunden:D2}:{minuten:D2}:{sekunden:D2}";
-                terminInBearbeitung.Zeitpunkt = zeitpunkt;
-                terminInBearbeitung.CreatedAt = DateTime.Now;
-                terminInBearbeitung.AlarmTriggered = false;
-                terminInBearbeitung.FiveMinutesWarning = false;
-                terminInBearbeitung.IstBestaetigt = false;
+            termin.Grund = GrundTextBox.Text.Trim();
+            termin.Zeitpunkt = zeitpunkt;
+            termin.CreatedAt = DateTime.Now;
+            termin.AlarmTriggered = false;
+            termin.FiveMinutesWarning = false;
+            termin.IstBestaetigt = false;
 
-                BearbeitungBeenden();
-                TermineSpeichern();
-                TerminePruefen();
-            }
-            else
-            {
-                Brush hintergrund = new SolidColorBrush(Color.FromArgb(200, 40, 40, 40));
-                Brush rand;
-
-                if (differenz <= TimeSpan.FromMinutes(1))
-                    rand = new SolidColorBrush(Color.FromArgb(255, 255, 0, 0));
-                else if (differenz <= TimeSpan.FromMinutes(2))
-                    rand = new SolidColorBrush(Color.FromArgb(255, 255, 80, 0));
-                else if (differenz <= TimeSpan.FromMinutes(3))
-                    rand = new SolidColorBrush(Color.FromArgb(255, 255, 150, 0));
-                else if (differenz <= TimeSpan.FromMinutes(5))
-                    rand = new SolidColorBrush(Color.FromArgb(255, 255, 200, 0));
-                else
-                    rand = new SolidColorBrush(Color.FromArgb(180, 120, 120, 120));
-
-                var termin = new Termin
-                {
-                    Grund = GrundTextBox.Text.Trim(),
-                    Datum = DatumTextBox.SelectedDate.Value.ToShortDateString(),
-                    Uhrzeit = $"{stunden:D2}:{minuten:D2}:{sekunden:D2}",
-                    Zeitpunkt = zeitpunkt,
-                    CreatedAt = DateTime.Now,
-                    Background = hintergrund,
-                    BorderBrush = rand,
-                    ProgressBarColor = new SolidColorBrush(Colors.LimeGreen),
-                    ItemScale = 1.0
-                };
-
+            if (terminInBearbeitung == null)
                 Termine.Add(termin);
-                TermineSpeichern();
-                TerminePruefen();
-            }
 
-            GrundTextBox.Text = "";
-            DatumTextBox.SelectedDate = null;
-            stunden = 0;
-            minuten = 0;
-            sekunden = 0;
-            AnzeigeAktualisieren();
+            BearbeitungBeenden();   // setzt auch das Formular zurück
+            TermineSpeichern();
+            TerminePruefen();
         }
 
-        // NEU: Robuste Klick-Erkennung direkt am Border (MouseLeftButtonDown statt Up),
-        // vergleicht Zeitstempel selbst statt sich auf e.ClickCount/EventSetter zu verlassen.
+        // Wird vom Border im XAML bei jedem Linksklick aufgerufen.
         private void TerminEintrag_MouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
         {
-            if (!(sender is FrameworkElement element) || !(element.DataContext is Termin termin))
-                return;
             if (e.ChangedButton != System.Windows.Input.MouseButton.Left)
                 return;
+            if (!(sender is FrameworkElement element) || !(element.DataContext is Termin termin))
+                return;
 
-            DateTime jetzt = DateTime.Now;
-            bool istDoppelklick =
-                termin == letzterKlickTermin &&
-                (jetzt - letzterKlickZeitpunkt).TotalMilliseconds <= DoppelklickSchwelleMs;
-
-            if (istDoppelklick)
+            // Doppelklick = bearbeiten
+            if (e.ClickCount == 2)
             {
-                letzterKlickTermin = null;
-                letzterKlickZeitpunkt = DateTime.MinValue;
-
                 TerminZumBearbeitenLaden(termin);
                 e.Handled = true;
                 return;
             }
 
-            letzterKlickTermin = termin;
-            letzterKlickZeitpunkt = jetzt;
-
-            // Bestätigen erfolgt sofort bei Einzelklick. Da der Doppelklick durch den Zeitstempel-
-            // Vergleich separat erkannt wird, gibt es hier keine Verzögerung und keinen Konflikt.
+            // Einzelklick = abgelaufenen Termin bestätigen
             if (termin.AlarmTriggered && !termin.IstBestaetigt)
             {
                 termin.IstBestaetigt = true;
@@ -268,8 +226,7 @@ namespace Meine_Erinnerungs_app
             terminInBearbeitung = termin;
 
             GrundTextBox.Text = termin.Grund;
-            if (DateTime.TryParse(termin.Datum, out DateTime datum))
-                DatumTextBox.SelectedDate = datum;
+            DatumTextBox.SelectedDate = termin.Zeitpunkt.Date;
 
             stunden = termin.Zeitpunkt.Hour;
             minuten = termin.Zeitpunkt.Minute;
@@ -286,6 +243,7 @@ namespace Meine_Erinnerungs_app
             BearbeitungBeenden();
         }
 
+        // Setzt das Formular auf "Neuer Termin" zurück
         private void BearbeitungBeenden()
         {
             terminInBearbeitung = null;
@@ -300,78 +258,46 @@ namespace Meine_Erinnerungs_app
             AnzeigeAktualisieren();
         }
 
+        // =====================================================================
+        //  Löschen
+        // =====================================================================
+
         private void LoeschenKnopf_Klick(object sender, RoutedEventArgs e)
         {
-            if (ErgebnisListBox.SelectedItem is Termin ausgewaehlt)
+            if (!(ErgebnisListBox.SelectedItem is Termin ausgewaehlt))
+                return;
+
+            if (ausgewaehlt == terminInBearbeitung)
+                BearbeitungBeenden();
+
+            var listenEintrag = ErgebnisListBox.ItemContainerGenerator.ContainerFromItem(ausgewaehlt) as ListBoxItem;
+
+            if (listenEintrag == null)
             {
-                if (ausgewaehlt == terminInBearbeitung)
-                    BearbeitungBeenden();
-
-                var listenEintrag = ErgebnisListBox.ItemContainerGenerator.ContainerFromItem(ausgewaehlt) as ListBoxItem;
-                if (listenEintrag != null)
-                {
-                    var animationsAblauf = new Storyboard();
-
-                    var ausblenden = new DoubleAnimation
-                    {
-                        From = 1.0,
-                        To = 0.0,
-                        Duration = TimeSpan.FromSeconds(0.8),
-                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
-                    };
-                    Storyboard.SetTarget(ausblenden, listenEintrag);
-                    Storyboard.SetTargetProperty(ausblenden, new PropertyPath("Opacity"));
-
-                    var skalierungX = new DoubleAnimation
-                    {
-                        From = 1.0,
-                        To = 0.5,
-                        Duration = TimeSpan.FromSeconds(0.8),
-                        EasingFunction = new ExponentialEase { EasingMode = EasingMode.EaseIn, Exponent = 3 }
-                    };
-                    var skalierungY = new DoubleAnimation
-                    {
-                        From = 1.0,
-                        To = 0.5,
-                        Duration = TimeSpan.FromSeconds(0.8),
-                        EasingFunction = new ExponentialEase { EasingMode = EasingMode.EaseIn, Exponent = 3 }
-                    };
-
-                    var transformGruppe = new TransformGroup();
-                    var skalierung = new ScaleTransform(1, 1, 0.5, 0.5);
-                    transformGruppe.Children.Add(skalierung);
-                    listenEintrag.RenderTransform = transformGruppe;
-                    listenEintrag.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
-
-                    Storyboard.SetTarget(skalierungX, skalierung);
-                    Storyboard.SetTargetProperty(skalierungX, new PropertyPath("ScaleX"));
-                    Storyboard.SetTarget(skalierungY, skalierung);
-                    Storyboard.SetTargetProperty(skalierungY, new PropertyPath("ScaleY"));
-
-                    animationsAblauf.Children.Add(ausblenden);
-                    animationsAblauf.Children.Add(skalierungX);
-                    animationsAblauf.Children.Add(skalierungY);
-
-                    animationsAblauf.Completed += (s, args) =>
-                    {
-                        Termine.Remove(ausgewaehlt);
-                        TermineSpeichern();
-                    };
-
-                    animationsAblauf.Begin();
-                }
-                else
-                {
-                    Termine.Remove(ausgewaehlt);
-                    TermineSpeichern();
-                }
+                TerminEntfernen(ausgewaehlt);
+                return;
             }
+
+            // Kurzes, dezentes Ausblenden, danach entfernen
+            var ausblenden = new DoubleAnimation(1.0, 0.0, TimeSpan.FromSeconds(0.25));
+            ausblenden.Completed += (s, args) => TerminEntfernen(ausgewaehlt);
+            listenEintrag.BeginAnimation(OpacityProperty, ausblenden);
+        }
+
+        private void TerminEntfernen(Termin termin)
+        {
+            Termine.Remove(termin);
+            TermineSpeichern();
         }
 
         private void ErgebnisListe_AuswahlGeaendert(object sender, SelectionChangedEventArgs e)
         {
             DeleteButton.IsEnabled = ErgebnisListBox.SelectedItem != null;
         }
+
+        // =====================================================================
+        //  Timer: läuft jede Sekunde und prüft alle Termine
+        // =====================================================================
 
         private void ZeitgeberStarten()
         {
@@ -380,6 +306,7 @@ namespace Meine_Erinnerungs_app
             zeitgeber.Start();
         }
 
+        // Wird vom Toast-Fenster ("Zum Termin") aufgerufen
         public void ZuTerminSpringen(Termin termin)
         {
             try
@@ -389,8 +316,8 @@ namespace Meine_Erinnerungs_app
 
                 Show();
                 Activate();
-                Topmost = true;
-                Topmost = false;
+                Topmost = true;    // kurz nach vorne holen ...
+                Topmost = false;   // ... und wieder normal
                 Focus();
 
                 if (termin != null && Termine.Contains(termin))
@@ -398,12 +325,13 @@ namespace Meine_Erinnerungs_app
                     ErgebnisListBox.SelectedItem = termin;
                     ErgebnisListBox.ScrollIntoView(termin);
 
+                    // Eintrag 1,5 Sekunden hervorheben
                     termin.IsHighlightFlash = true;
                     var flashTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
                     flashTimer.Tick += (s, e) =>
                     {
-                        termin.IsHighlightFlash = false;
                         flashTimer.Stop();
+                        termin.IsHighlightFlash = false;
                     };
                     flashTimer.Start();
                 }
@@ -416,176 +344,121 @@ namespace Meine_Erinnerungs_app
 
         private void TerminePruefen()
         {
+            DateTime jetzt = DateTime.Now;
+            bool etwasGeaendert = false;   // wenn true, speichern wir am Ende
+
             foreach (var termin in Termine)
             {
-                TimeSpan differenz = termin.Zeitpunkt - DateTime.Now;
-                TimeSpan gesamtZeit = termin.Zeitpunkt - termin.CreatedAt;
+                TimeSpan differenz = termin.Zeitpunkt - jetzt;
 
-                if (gesamtZeit.TotalSeconds > 0)
-                {
-                    double vergangen = (DateTime.Now - termin.CreatedAt).TotalSeconds;
-                    double fortschritt = (vergangen / gesamtZeit.TotalSeconds) * 100;
-                    termin.ProgressValue = Math.Min(100, Math.Max(0, fortschritt));
-                }
-                else
-                {
-                    termin.ProgressValue = 100;
-                }
+                termin.ProgressValue = FortschrittBerechnen(termin, jetzt);
+                termin.CountdownText = CountdownTextBauen(termin, differenz);
 
-                if (differenz.TotalSeconds > 0)
+                // --- 5-Minuten-Warnung: einmalig, sobald weniger als 5 Minuten übrig sind ---
+                if (differenz > TimeSpan.Zero && differenz <= TimeSpan.FromMinutes(5) && !termin.FiveMinutesWarning)
                 {
-                    if (differenz.TotalDays >= 1)
-                        termin.CountdownText = $"In {(int)differenz.TotalDays} Tag(en) {differenz.Hours}h {differenz.Minutes}m";
-                    else if (differenz.TotalHours >= 1)
-                        termin.CountdownText = $"In {differenz.Hours}h {differenz.Minutes}m {differenz.Seconds}s";
-                    else if (differenz.TotalMinutes >= 1)
-                        termin.CountdownText = $"In {differenz.Minutes}m {differenz.Seconds}s";
-                    else
-                        termin.CountdownText = $"In {differenz.Seconds}s - GLEICH!";
-                }
-                else
-                {
-                    termin.CountdownText = termin.IstBestaetigt ? "Erledigt" : "ABGELAUFEN - NICHT BESTAETIGT!";
+                    termin.FiveMinutesWarning = true;
+                    etwasGeaendert = true;
+                    ToastZeigen($"5 MINUTEN!\n\n{termin.Grund}\n\nUm {termin.Uhrzeit}", false, termin);
                 }
 
+                // --- Alarm: einmalig, sobald der Termin erreicht ist ---
+                if (differenz <= TimeSpan.Zero && !termin.AlarmTriggered)
+                {
+                    termin.AlarmTriggered = true;
+                    etwasGeaendert = true;
+                    ToastZeigen($"{termin.Grund}\n\n{termin.Datum} um {termin.Uhrzeit}", true, termin);
+                }
+
+                // --- Aussehen je nach Zustand ---
                 if (differenz <= TimeSpan.Zero)
                 {
-                    if (!termin.AlarmTriggered)
-                    {
-                        termin.AlarmTriggered = true;
-
-                        Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            try
-                            {
-                                var toast = new ToastNotificationWindow(
-                                    $"{termin.Grund}\n\n{termin.Datum} um {termin.Uhrzeit}",
-                                    isPersistent: true,
-                                    termin: termin);
-                                toast.Show();
-                            }
-                            catch (Exception ex)
-                            {
-                                System.Diagnostics.Debug.WriteLine($"Toast-Anzeige-Fehler: {ex.Message}");
-                            }
-                        }), DispatcherPriority.Background);
-                    }
-
-                    if (!termin.IstBestaetigt)
-                    {
-                        termin.Background = new SolidColorBrush(Color.FromArgb(230, 120, 15, 45));
-                        termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 64, 129));
-                        termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 64, 129));
-                        termin.ShouldBlink = true;
-                        termin.ShouldPulseText = true;
-                        termin.ItemScale = 1.4;
-                    }
+                    if (termin.IstBestaetigt)
+                        StilSetzen(termin, ErledigtHintergrund, ErledigtRand, ErledigtBalken, false);
                     else
-                    {
-                        termin.Background = new SolidColorBrush(Color.FromArgb(140, 55, 61, 76));
-                        termin.BorderBrush = new SolidColorBrush(Color.FromArgb(180, 90, 98, 117));
-                        termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 120, 128, 145));
-                        termin.ShouldBlink = false;
-                        termin.ShouldPulseText = false;
-                        termin.ItemScale = 0.75;
-                    }
+                        StilSetzen(termin, AbgelaufenHintergrund, AbgelaufenRand, AbgelaufenRand, true);
                 }
                 else if (differenz <= TimeSpan.FromMinutes(1))
-                {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(220, 60, 30, 80));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 236, 64, 122));
-                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 236, 64, 122));
-                    termin.ShouldBlink = true;
-                    termin.ShouldPulseText = true;
-                    termin.ItemScale = 1.9;
-                }
-                else if (differenz <= TimeSpan.FromMinutes(2))
-                {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(220, 60, 35, 70));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 112, 67));
-                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 112, 67));
-                    termin.ShouldBlink = true;
-                    termin.ShouldPulseText = true;
-                    termin.ItemScale = 1.7;
-                }
-                else if (differenz <= TimeSpan.FromMinutes(3))
-                {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(220, 55, 45, 65));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 179, 0));
-                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 179, 0));
-                    termin.ShouldBlink = true;
-                    termin.ShouldPulseText = true;
-                    termin.ItemScale = 1.5;
-                }
+                    StilSetzen(termin, GleichHintergrund, GleichRand, GleichRand, true);
                 else if (differenz <= TimeSpan.FromMinutes(5))
-                {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(220, 45, 50, 60));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 255, 213, 79));
-                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 255, 213, 79));
-                    termin.ShouldBlink = true;
-                    termin.ShouldPulseText = true;
-                    termin.ItemScale = 1.25;
-
-                    if (!termin.FiveMinutesWarning && differenz.TotalMinutes <= 5)
-                    {
-                        try
-                        {
-                            Dispatcher.Invoke(() =>
-                            {
-                                var toast = new ToastNotificationWindow(
-                                    $"5 MINUTEN!\n\n{termin.Grund}\n\nUm {termin.Uhrzeit}",
-                                    isPersistent: false,
-                                    termin: termin);
-                                toast.Show();
-                            });
-                            termin.FiveMinutesWarning = true;
-                        }
-                        catch (Exception ex)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"Toast-Anzeige-Fehler: {ex.Message}");
-                            termin.FiveMinutesWarning = true;
-                        }
-                    }
-                }
+                    StilSetzen(termin, BaldHintergrund, BaldRand, BaldRand, false);
                 else
-                {
-                    termin.Background = new SolidColorBrush(Color.FromArgb(210, 38, 43, 58));
-                    termin.BorderBrush = new SolidColorBrush(Color.FromArgb(200, 100, 210, 180));
-                    termin.ProgressBarColor = new SolidColorBrush(Color.FromArgb(255, 100, 210, 180));
-                    termin.ShouldBlink = false;
-                    termin.ShouldPulseText = false;
-                    termin.ItemScale = 1.0;
-                }
+                    StilSetzen(termin, NormalHintergrund, NormalRand, NormalRand, false);
             }
 
-            var sortierteTermine = Termine
-                .OrderBy(t => (t.Zeitpunkt <= DateTime.Now && !t.IstBestaetigt) ? 0 : (t.Zeitpunkt > DateTime.Now ? 1 : 2))
-                .ThenBy(t => t.Zeitpunkt)
-                .ToList();
+            if (etwasGeaendert)
+                TermineSpeichern();
 
-            for (int i = 0; i < sortierteTermine.Count; i++)
+            Sortieren(jetzt);
+        }
+
+        private static double FortschrittBerechnen(Termin termin, DateTime jetzt)
+        {
+            double gesamt = (termin.Zeitpunkt - termin.CreatedAt).TotalSeconds;
+            if (gesamt <= 0)
+                return 100;
+
+            double vergangen = (jetzt - termin.CreatedAt).TotalSeconds;
+            return Math.Min(100, Math.Max(0, vergangen / gesamt * 100));
+        }
+
+        private static string CountdownTextBauen(Termin termin, TimeSpan differenz)
+        {
+            if (differenz.TotalSeconds <= 0)
+                return termin.IstBestaetigt ? "Erledigt" : "ABGELAUFEN - NICHT BESTAETIGT!";
+            if (differenz.TotalDays >= 1)
+                return $"In {(int)differenz.TotalDays} Tag(en) {differenz.Hours}h {differenz.Minutes}m";
+            if (differenz.TotalHours >= 1)
+                return $"In {differenz.Hours}h {differenz.Minutes}m {differenz.Seconds}s";
+            if (differenz.TotalMinutes >= 1)
+                return $"In {differenz.Minutes}m {differenz.Seconds}s";
+            return $"In {differenz.Seconds}s - GLEICH!";
+        }
+
+        private static void StilSetzen(Termin termin, Brush hintergrund, Brush rand, Brush balken, bool blinken) // das ist der Konstruktor für die Anzeige, der die Farben setzt.
+                                                                                                                 // Die Farben werden nicht gespeichert, sondern nur für die Anzeige verwendet.
+        {
+            termin.Background = hintergrund;
+            termin.BorderBrush = rand;
+            termin.ProgressBarColor = balken;
+            termin.ShouldBlink = blinken;
+        }
+
+        private void ToastZeigen(string text, bool dauerhaft, Termin termin)
+        {
+            try
             {
-                int aktuellIndex = Termine.IndexOf(sortierteTermine[i]);
-                if (aktuellIndex != i)
-                {
-                    Termine.Move(aktuellIndex, i);
-                }
+                var toast = new ToastNotificationWindow(text, dauerhaft, termin);
+                toast.Show();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Toast-Anzeige-Fehler: {ex.Message}");
             }
         }
 
-        private void TerminEintrag_MouseUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        // Reihenfolge: 1. abgelaufen und unbestätigt, 2. kommende Termine, 3. erledigte.
+        // Innerhalb der Gruppe nach Zeit.
+        private void Sortieren(DateTime jetzt)
         {
-            // Ich will eine Aktion beim Loslassen der Maustaste, aber nur, wenn es kein Doppelklick war.
-            if (e.ChangedButton == System.Windows.Input.MouseButton.Left)
+            var sortiert = Termine
+                .OrderBy(t => SortGruppe(t, jetzt))
+                .ThenBy(t => t.Zeitpunkt)
+                .ToList();
+
+            for (int i = 0; i < sortiert.Count; i++)
             {
-                // Wenn es ein Doppelklick war, wird die Aktion hier nicht ausgeführt.
-                if (terminInBearbeitung != null && terminInBearbeitung == letzterKlickTermin)
-                {
-                    // Doppelklick wurde bereits behandelt, also nichts tun.
-                    return;
-                }
-                // Einzelklick-Aktion hier ausführen, falls benötigt.
+                int aktuell = Termine.IndexOf(sortiert[i]);
+                if (aktuell != i)
+                    Termine.Move(aktuell, i);
             }
+        }
+
+        private static int SortGruppe(Termin t, DateTime jetzt)
+        {
+            if (t.Zeitpunkt <= jetzt && !t.IstBestaetigt) return 0;
+            if (t.Zeitpunkt > jetzt) return 1;
+            return 2;
         }
     }
 }

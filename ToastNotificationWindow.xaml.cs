@@ -3,16 +3,16 @@ using System.Media;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Threading;
 
 namespace Meine_Erinnerungs_app
 {
+    // Benachrichtigungsfenster am oberen Bildschirmrand
     public partial class ToastNotificationWindow : Window
     {
         private DispatcherTimer autoCloseTimer;
         private bool isClosing = false;
-        private bool isPersistent;
+        private readonly bool isPersistent;   // true = bleibt, bis der Nutzer es schließt
         private readonly Termin termin;
 
         public ToastNotificationWindow(string message, bool isPersistent = false, Termin termin = null)
@@ -22,110 +22,29 @@ namespace Meine_Erinnerungs_app
             this.isPersistent = isPersistent;
             this.termin = termin;
 
+            // Fenster über die ganze Breite des Arbeitsbereichs, ganz oben
             var workingArea = SystemParameters.WorkArea;
             Width = workingArea.Width;
             Left = workingArea.Left;
-            Top = workingArea.Top - Height;
+            Top = workingArea.Top;
 
             Loaded += ToastNotificationWindow_Loaded;
         }
 
         private void ToastNotificationWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            if (isClosing) return;
+            // Kurzes Einblenden, kein Rutschen, Leuchten oder Farbwechsel mehr
+            BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.2)));
 
-            try
+            // Nicht-dauerhafte Toasts schließen sich nach 10 Sekunden selbst
+            if (!isPersistent)
             {
-                Opacity = 0;
-
-                var workingArea = SystemParameters.WorkArea;
-                double startTop = workingArea.Top - Height;
-                double endTop = workingArea.Top;
-
-                var fadeIn = new DoubleAnimation
-                {
-                    From = 0,
-                    To = 1,
-                    Duration = TimeSpan.FromSeconds(0.3)
-                };
-
-                var slideDown = new DoubleAnimation
-                {
-                    From = startTop,
-                    To = endTop,
-                    Duration = TimeSpan.FromSeconds(0.4),
-                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
-                };
-
-                BeginAnimation(OpacityProperty, fadeIn);
-                BeginAnimation(TopProperty, slideDown);
-
-                if (!isPersistent)
-                {
-                    autoCloseTimer = new DispatcherTimer
-                    {
-                        Interval = TimeSpan.FromSeconds(10)
-                    };
-                    autoCloseTimer.Tick += (s, args) =>
-                    {
-                        if (!isClosing)
-                        {
-                            CloseWithAnimation();
-                        }
-                    };
-                    autoCloseTimer.Start();
-                }
-
-                StartBlinkAnimation();
-                StartGlowAnimation();
-                PlayAlarmSound();
+                autoCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+                autoCloseTimer.Tick += (s, args) => CloseWithAnimation();
+                autoCloseTimer.Start();
             }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Toast Loaded Error: {ex.Message}");
-                SafeClose();
-            }
-        }
 
-        private void StartBlinkAnimation()
-        {
-            try
-            {
-                var colorAnimation = new ColorAnimation
-                {
-                    From = Color.FromRgb(190, 18, 60),   // #BE123C
-                    To = Color.FromRgb(124, 45, 146),    // #7C2D92
-                    Duration = TimeSpan.FromSeconds(0.7),
-                    AutoReverse = true,
-                    RepeatBehavior = RepeatBehavior.Forever
-                };
-
-                var blinkBrush = new SolidColorBrush(Color.FromRgb(190, 18, 60));
-                MainBorder.Background = blinkBrush;
-                blinkBrush.BeginAnimation(SolidColorBrush.ColorProperty, colorAnimation);
-            }
-            catch { }
-        }
-
-        private void StartGlowAnimation()
-        {
-            try
-            {
-                if (MainBorder.Effect is DropShadowEffect glow)
-                {
-                    var blurAnimation = new DoubleAnimation
-                    {
-                        From = 5,
-                        To = 40,
-                        Duration = TimeSpan.FromSeconds(0.6),
-                        AutoReverse = true,
-                        RepeatBehavior = RepeatBehavior.Forever,
-                        EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
-                    };
-                    glow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, blurAnimation);
-                }
-            }
-            catch { }
+            PlayAlarmSound();
         }
 
         private void PlayAlarmSound()
@@ -134,26 +53,27 @@ namespace Meine_Erinnerungs_app
             {
                 SystemSounds.Exclamation.Play();
             }
-            catch { }
+            catch
+            {
+                // Kein Sound ist kein Grund für einen Absturz
+            }
         }
 
+        // "Zum Termin": Hauptfenster nach vorne holen und Termin markieren
         private void GoToButton_Click(object sender, RoutedEventArgs e)
         {
-            try
-            {
-                if (MainWindow.Current != null)
-                {
-                    MainWindow.Current.ZuTerminSpringen(termin);
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"GoTo-Fehler: {ex.Message}");
-            }
+            if (MainWindow.Current != null)
+                MainWindow.Current.ZuTerminSpringen(termin);
 
             CloseWithAnimation();
         }
 
+        private void CloseButton_Click(object sender, RoutedEventArgs e)
+        {
+            CloseWithAnimation();
+        }
+
+        // ---------- Hover-Farben der Buttons ----------
         private void GoToButton_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
         {
             GoToButton.Background = new SolidColorBrush(Color.FromRgb(100, 181, 246));
@@ -174,14 +94,9 @@ namespace Meine_Erinnerungs_app
             CloseButton.Background = new SolidColorBrush(Color.FromRgb(255, 235, 59));
         }
 
-        private void CloseButton_Click(object sender, RoutedEventArgs e)
-        {
-            CloseWithAnimation();
-        }
-
+        // Beim Schließen den Timer stoppen
         private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            StopAllAnimations();
             if (autoCloseTimer != null)
             {
                 autoCloseTimer.Stop();
@@ -189,84 +104,22 @@ namespace Meine_Erinnerungs_app
             }
         }
 
+        // Ausblenden und danach schließen. isClosing verhindert doppeltes Schließen.
         private void CloseWithAnimation()
         {
-            if (isClosing) return;
+            if (isClosing)
+                return;
             isClosing = true;
 
-            try
+            if (autoCloseTimer != null)
             {
-                if (autoCloseTimer != null)
-                {
-                    autoCloseTimer.Stop();
-                    autoCloseTimer = null;
-                }
-
-                StopAllAnimations();
-
-                var fadeOut = new DoubleAnimation
-                {
-                    To = 0,
-                    Duration = TimeSpan.FromSeconds(0.3)
-                };
-
-                fadeOut.Completed += (s, args) =>
-                {
-                    try
-                    {
-                        Dispatcher.InvokeAsync(() => SafeClose());
-                    }
-                    catch { }
-                };
-
-                BeginAnimation(OpacityProperty, fadeOut);
+                autoCloseTimer.Stop();
+                autoCloseTimer = null;
             }
-            catch
-            {
-                SafeClose();
-            }
-        }
 
-        private void StopAllAnimations()
-        {
-            try
-            {
-                BeginAnimation(OpacityProperty, null);
-                BeginAnimation(TopProperty, null);
-                BeginAnimation(LeftProperty, null);
-
-                if (MainBorder?.Background != null)
-                {
-                    MainBorder.Background.BeginAnimation(SolidColorBrush.ColorProperty, null);
-                }
-
-                if (MainBorder?.Effect is DropShadowEffect glow)
-                {
-                    glow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, null);
-                }
-            }
-            catch { }
-        }
-
-        private void SafeClose()
-        {
-            try
-            {
-                if (!Dispatcher.CheckAccess())
-                {
-                    Dispatcher.Invoke(() => SafeClose());
-                    return;
-                }
-
-                if (IsVisible)
-                {
-                    Close();
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"SafeClose Error: {ex.Message}");
-            }
+            var fadeOut = new DoubleAnimation(0, TimeSpan.FromSeconds(0.2));
+            fadeOut.Completed += (s, args) => Close();
+            BeginAnimation(OpacityProperty, fadeOut);
         }
     }
 }
