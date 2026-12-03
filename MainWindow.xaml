@@ -151,8 +151,8 @@
                     <Button Content="Heute" Width="100" Click="HeuteKnopf_Klick" Background="#2F2F2F"
                             Foreground="#64D2B4" FontWeight="Bold" FontSize="18" DockPanel.Dock="Right" Margin="10,0,0,0"/>
                     <!-- Hinweis: Der DatePicker hat ein eigenes internes Template, die Farben wirken evtl. nicht überall -->
-                    <DatePicker x:Name="DatumTextBox" Background="#252525" Foreground="#FFFFFF" BorderBrush="#404040"
-                                BorderThickness="1" Padding="10" FontSize="16" Height="45"/>
+                    <DatePicker x:Name="DatumTextBox" Background="#FFFFFF" Foreground="#000000" BorderBrush="#404040"
+            BorderThickness="1" Padding="10" FontSize="16" Height="45"/>
                 </DockPanel>
 
                 <TextBlock Grid.Row="5" Text="Uhrzeit" FontSize="16" Foreground="#BDBDBD" Margin="0,0,0,5"/>

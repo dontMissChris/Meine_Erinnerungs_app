@@ -45,6 +45,8 @@ Eine WPF-Desktop-Anwendung für Termin-Verwaltung mit Live-Countdown und visuell
 - Die App startet auch, wenn die JSON-Datei nicht existiert oder beschädigt ist
 - Bearbeitung trotz implementierter Logik zuvor nicht möglich, jetzt wird die Liste korrekt aktualisiert
 - Termin Animation war zu schnell, jetzt ist sie sichtbar und sanft
+- Die App startet auch, wenn die JSON-Datei nicht existiert oder beschädigt ist
+- - Datumsfeld bleibt hell (weiße Fläche, schwarze Schrift), damit das Datum gut lesbar ist
 
 ### Dezentere Animationen
 
